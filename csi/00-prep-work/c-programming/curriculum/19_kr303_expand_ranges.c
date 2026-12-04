@@ -5,6 +5,7 @@
  * leading or trailing '-' is taken literally.
  */
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,8 +21,20 @@
  * Example: expand("a-c1-3", s2) -> s2 == "abc123"
  */
 void expand(char s1[], char s2[]) {
-  (void)s1;
-  s2[0] = '\0'; /* TODO: implement */
+  size_t r = 0, w = 0;
+  while (s1[r] != '\0') {
+    if (s1[r] == '-') {
+      char start = s1[r - 1];
+      char end = s1[r + 1];
+      for (char c = (char)(start + 1); c <= end; c++) {
+        s2[w++] = c;
+      }
+      r += 2;
+    } else {
+      s2[w++] = s1[r++];
+    }
+  }
+  s2[w] = '\0'; /* TODO: implement */
 }
 
 int main() {
@@ -48,6 +61,39 @@ int main() {
   expand("", s2);
   assert(strcmp(s2, "") == 0);
 
-  printf("[PASS] Exercise 18: expand ranges verified.\n");
+  /* Chained range (K&R 3-3) */
+  expand("a-b-c", s2);
+  assert(strcmp(s2, "abc") == 0);
+
+  /* Edge cases: leading/trailing/standalone '-' must stay literal (no OOB read) */
+  expand("-", s2);
+  assert(strcmp(s2, "-") == 0);
+
+  expand("-a", s2);
+  assert(strcmp(s2, "-a") == 0);
+
+  expand("a-", s2);
+  assert(strcmp(s2, "a-") == 0);
+
+  expand("-a-c-", s2);
+  assert(strcmp(s2, "-abc-") == 0);
+
+  expand("a--c", s2);
+  assert(strcmp(s2, "a--c") == 0);
+
+  /* Edge cases: descending or cross-class ranges must stay literal */
+  expand("z-a", s2);
+  assert(strcmp(s2, "z-a") == 0);
+
+  expand("A-z", s2);
+  assert(strcmp(s2, "A-z") == 0);
+
+  expand("0-a", s2);
+  assert(strcmp(s2, "0-a") == 0);
+
+  expand("a-9", s2);
+  assert(strcmp(s2, "a-9") == 0);
+
+  printf("[PASS] Exercise 19: expand ranges verified.\n");
   return EXIT_SUCCESS;
 }
