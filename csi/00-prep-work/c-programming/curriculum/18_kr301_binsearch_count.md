@@ -90,9 +90,8 @@ Branchless (branchless at -O2: 118.8 ns/query):
   Compare base[mid] <= x --> Compute both addresses --> csel/cmov picks base (0 flushes!)
 ```
 
-- Notice the measured gap between `one_test` (`181.0 ns/query`) and `branchless` (`118.8 ns/query`): saving `62.2 ns` across ~10 mispredictions equals roughly **~6 ns (~18 clock cycles) per mispredicted branch**, matching modern out-of-order CPU pipeline penalties.
-- Inspect the generated Apple Silicon `csel` (or x86-64 `cmov`) instruction directly with:
-  `clang -std=c23 -O2 -S 18_kr301_binsearch_count.c -o - | grep -C 3 -E "csel|cmov"`
+- Notice the measured gap between `one_test` (`181.0 ns/query`) and `branchless` (`118.8 ns/query`): saving `62.2 ns` across ~10 mispredictions equals roughly **~6 ns (~18 clock cycles) per mispredicted branch**, matching modern out-of-order CPU pipeline penalties (and Part 4 shows how `branchless` also removes data-dependent loop bounds).
+- See Part 4 below for exact commands to inspect the generated `csel` / `cmov` instructions.
 
 ### 2. Why `one_test` (`1.37x`) Still Beat `baseline` (`123.58 ms` vs `90.51 ms`)
 - `baseline` tests two branches per iteration (`a[mid] == x` and `a[mid] < x`), generating larger branch-predictor pressure and extra compare/jump instructions on every iteration, whereas `one_test` reduces each loop step to one comparison (`23.0 cmps/query`).
@@ -116,10 +115,69 @@ Branchless (branchless at -O2: 118.8 ns/query):
 
 ---
 
+# Part 4: Inspecting the Generated Assembly for Each Drill
+
+## Why Plain `-O2 -S` Hides the Three Function Names
+- All three helpers are `static`, so `-O2` inlines them directly into `main()` and removes their separate labels.
+- Add `-fno-inline` so Clang keeps each drill as a named symbol while still applying full `-O2` loop optimisation.
+- When filtering assembly, stop at `.cfi_endproc` rather than `ret`, because early `return -1;` guards emit an earlier `ret` before the loop body.
+
+## Method 1: Interleaved C Source and Assembly (`objdump -d -S`)
+- Compiling with `-g` lets `objdump -d -S` print each C line right above the machine instructions it emitted.
+- **macOS (Apple Silicon ARM64 — symbol names carry a leading `_`):**
+  ```bash
+  clang -std=c23 -O2 -fno-inline -g 18_kr301_binsearch_count.c -o /tmp/18_noinline && \
+    objdump -d -S --disassemble-symbols=_binarySearch,_binarySearch_one_test,_binarySearch_branchless /tmp/18_noinline && \
+    rm -f /tmp/18_noinline
+  ```
+- **WSL / Linux (x86-64 — no leading `_`, add `-M intel` for Intel syntax):**
+  ```bash
+  clang -std=c23 -O2 -fno-inline -g 18_kr301_binsearch_count.c -o /tmp/18_noinline && \
+    objdump -d -S -M intel --disassemble-symbols=binarySearch,binarySearch_one_test,binarySearch_branchless /tmp/18_noinline && \
+    rm -f /tmp/18_noinline
+  ```
+
+## Method 2: Comparing `-O0` vs `-O2` Raw Assembly
+- Inspect `-O0` vs `-O2` for any single drill by slicing from its label to `.cfi_endproc`:
+  ```bash
+  # Unoptimised (-O0): observe udiv division, stack spills (str/ldr [sp, #...]), and b.le branch
+  clang -std=c23 -O0 -S 18_kr301_binsearch_count.c -o - | \
+    awk '/^_?binarySearch_branchless:/{p=1} p{print} /\.cfi_endproc/{if(p){p=0}}'
+
+  # Optimised (-O2 -fno-inline): observe lsr shift, register-only loop, and csel/cmov
+  clang -std=c23 -O2 -fno-inline -S 18_kr301_binsearch_count.c -o - | \
+    awk '/^_?binarySearch_branchless:/{p=1} p{print} /\.cfi_endproc/{if(p){p=0}}'
+  ```
+
+## Method 3: Verifying the Fully Inlined `-O2` Binary (`_main`)
+- To confirm `-O2` still emits `csel`/`cmov` after inlining into `main()`, disassemble `main` directly:
+  ```bash
+  clang -std=c23 -O2 -g 18_kr301_binsearch_count.c -o /tmp/18_opt && \
+    objdump -d -S --disassemble-symbols=_main /tmp/18_opt | grep -C 4 -E "csel|csinc|cmov" && \
+    rm -f /tmp/18_opt
+  ```
+  *(On WSL/Linux, change `_main` to `main`.)*
+
+## What to Look For in Each Drill's `-O2` Loop (Apple Silicon ARM64)
+- **Drill 1 (`_binarySearch`):**
+  - `ldr w11, [x2, w8, sxtw #2]`: sign-extends 32-bit `int` index (`sxtw`) on every load.
+  - `cmp w11, w0` followed by `b.eq`: extra early-exit branch on every iteration before the `csel`/`csinc` bounds update and `b.le` loop branch.
+- **Drill 2 (`_binarySearch_one_test`):**
+  - Clang already if-converts `if (x <= a[mid])` into `csinc` + `csel`, removing the inner branch.
+  - However, `sub` + `add ... lsr #1` sits on the critical path before `ldr`, `add x9, x9, #1` increments `cmps`, and `b.lo` exits on data-dependent `low < high`.
+- **Drill 3 (`_binarySearch_branchless`):**
+  - `lsr x10, x9, #1` computes `mid` using only `len`, with no `low + (high - low)` subtraction before `ldr w11, [x8, x10, lsl #2]`.
+  - `csel x11, xzr, x10, gt` selects `0` or `mid` without jumping, and `add x8, x8, x11, lsl #2` shifts `base`.
+  - `sub x9, x9, x10` + `cmp x9, #1` + `b.hi` depends **only on `len`**, so the loop always runs a fixed iteration count for a given `N` (~95%+ branch prediction accuracy) and ends with `sub` + `lsr #2` + `csinv` for `(base - a)`.
+
+---
+
 # Active Recall Questions
 
 - Why must `#define _POSIX_C_SOURCE 200809L` appear before the first `#include`, and what breaks in strict `-std=c23` if it is missing?
 - Why did `branchless` run at `0.99x` under `-O0` with ASan/UBSan yet jump to `2.08x` under `-O2`?
+- Why does passing `-fno-inline` reveal `_binarySearch_branchless` in `objdump`, whereas plain `-O2` hides that symbol?
+- In `objdump -d -S` for `_binarySearch_branchless`, what do `lsr #1`, `csel`, `lsr #2`, and `csinv` correspond to in C?
 - Why does `binarySearch_one_test` consistently report `23.0 cmps/query` on $N = 2^{22}$ elements?
 - In `binarySearch_branchless`, prove why `len -= mid;` never skips `base[mid]` when `len = 5` and `mid = 2`.
 - Using your measured numbers (`181.0 ns/query` vs `118.8 ns/query`), estimate how many nanoseconds one branch misprediction costs on your CPU.

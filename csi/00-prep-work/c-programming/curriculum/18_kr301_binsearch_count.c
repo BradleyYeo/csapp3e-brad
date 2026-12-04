@@ -53,9 +53,9 @@ static int binarySearch(int x, int n, const int a[]) {
   int high = n - 1;
   while (low <= high) {
     size_t mid = low + (high - low) / 2;
-    if (a[mid] == x) {
+    if (a[mid] == x) { // First branch
       return mid;
-    } else if (a[mid] < x) {
+    } else if (a[mid] < x) { // Second Branch
       low = mid + 1;
     } else {
       high = mid - 1;
