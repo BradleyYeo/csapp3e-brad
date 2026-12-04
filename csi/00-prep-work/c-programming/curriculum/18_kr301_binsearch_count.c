@@ -106,11 +106,11 @@ static int binarySearch_one_test(int x, int n, const int a[],
     }
   }
   cmps++;
-  if (a[low] == x) {
-    return (int)low;
-  }
   if (comparisons_out != nullptr) {
     *comparisons_out = cmps;
+  }
+  if (a[low] == x) {
+    return (int)low;
   }
   return -1;
 }
@@ -135,10 +135,17 @@ static int binarySearch_one_test(int x, int n, const int a[],
  * 18_kr301_binsearch_count.c -o -`
  */
 static int binarySearch_branchless(int x, int n, const int a[]) {
-  (void)x;
-  (void)n;
-  (void)a;
-  return TODO_SENTINEL; /* TODO: implement branchless cmov search */
+  if (n <= 0 || a == nullptr) {
+    return -1;
+  }
+  const int *base = a;
+  size_t len = (size_t)n;
+  while (len > 1) {
+    size_t mid = len / 2;
+    base += (base[mid] <= x) ? mid : 0;
+    len -= mid;
+  }
+  return (*base == x) ? (int)(base - a) : -1;
 }
 
 /* ── Benchmark & Verification Infrastructure ─────────────────────────────── */
